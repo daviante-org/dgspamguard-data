@@ -2,12 +2,18 @@ name: Rolling Domain, URL & Mail Threat Dataset Release
 
 on:
   schedule:
-    # Primary check 7 minutes after each 4-hour UTC snapshot boundary
-    # (00:07, 04:07, 08:07, 12:07, 16:07, 20:07 UTC — snapshots finish compiling ~00:00:25 UTC)
-    - cron: "7 */4 * * *"
-    # Off-peak catch-up check 2h30m into each 4-hour window (02:37, 06:37, 10:37, 14:37, 18:37, 22:37 UTC)
-    # to recover promptly from delayed ticks without triggering GitHub's sub-hourly cron throttling
-    - cron: "37 2-22/4 * * *"
+    # Staggered off-peak checks 3x per hour (:13, :33, :53 UTC) so delayed or dropped
+    # GitHub Actions cron ticks never stall a 4-hour snapshot release window.
+    - cron: "13,33,53 * * * *"
+  repository_dispatch:
+    types:
+      - dgspamguard-snapshot
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/rolling-release.yml"
+      - "scripts/verify_snapshot.py"
   workflow_dispatch:
     inputs:
       dgspamguard_api_url:
@@ -186,20 +192,22 @@ jobs:
               fi
             done
 
-            # Enforce DGMail's 500 KB compressed fetch cap safety ceiling (<= 450,560 bytes / 440 KiB)
-            local rules_bytes
-            rules_bytes="$(stat -c '%s' "${asset_dir}/dgmail-rules.json.gz")" || return 1
-            if (( rules_bytes > 450560 )); then
-              echo "::warning::[${ver}] dgmail-rules.json.gz (${rules_bytes} bytes) exceeds 440 KiB ceiling"
-              return 1
+            # Ensure SHA256SUMS.txt covers bundle.tar.gz (older dgspamguard <= 1.0.1 builds omitted it)
+            if ! grep -Eq '[[:space:]]\*?bundle\.tar\.gz$' "${asset_dir}/SHA256SUMS.txt"; then
+              local bundle_sha
+              bundle_sha="$(sha256sum "${asset_dir}/bundle.tar.gz" | awk '{print $1}')" || return 1
+              {
+                printf '%s  bundle.tar.gz\n' "${bundle_sha}"
+                cat "${asset_dir}/SHA256SUMS.txt"
+              } > "${asset_dir}/SHA256SUMS.txt.tmp"
+              mv "${asset_dir}/SHA256SUMS.txt.tmp" "${asset_dir}/SHA256SUMS.txt"
             fi
-            gunzip -t "${asset_dir}/dgmail-rules.json.gz" || return 1
 
-            # Verify cryptographic SHA-256 digests and archive structure
+            # Verify cryptographic SHA-256 digests, manifest byte sizes, DGMail ceiling, and archive members
+            python3 scripts/verify_snapshot.py --dir "${asset_dir}" --require-all || return 1
             (
               cd "${asset_dir}"
               sha256sum -c SHA256SUMS.txt
-              tar -tzf bundle.tar.gz >/dev/null
             ) || return 1
 
             echo "[${ver}] All 12 release assets verified cleanly."
@@ -271,8 +279,13 @@ jobs:
             TITLE="$(head -n 1 "${SNAP_DIR}/TITLE.txt")"
             NOTES_FILE="${SNAP_DIR}/RELEASE_NOTES.md"
 
-            # Clean up any incomplete draft left behind by an interrupted prior run
-            if jq -e --arg v "${ver}" '.[] | select(.tag_name == $v and .draft == true)' /tmp/gh_releases.json >/dev/null; then
+            # Clean up any incomplete draft or skip if already published concurrently
+            EXISTING_DRAFT="$(gh release view "${ver}" --repo "${GITHUB_REPOSITORY}" --json isDraft -q '.isDraft' 2>/dev/null || true)"
+            if [[ "${EXISTING_DRAFT}" == "false" ]]; then
+              echo "Release ${ver} was already published concurrently; skipping."
+              rm -rf "${SNAP_DIR}"
+              continue
+            elif [[ "${EXISTING_DRAFT}" == "true" ]] || jq -e --arg v "${ver}" '.[] | select(.tag_name == $v and .draft == true)' /tmp/gh_releases.json >/dev/null; then
               echo "Removing incomplete draft release for ${ver} before re-uploading ..."
               gh release delete "${ver}" --repo "${GITHUB_REPOSITORY}" --yes --cleanup-tag < /dev/null || true
             fi
@@ -314,6 +327,7 @@ jobs:
           done
 
       - name: Mint mr-vegapunk token for 7-day rolling retention cleanup
+        if: steps.verify.outputs.has_verified == 'true' || github.event_name == 'workflow_dispatch'
         id: vegapunk_prune
         continue-on-error: true
         uses: actions/create-github-app-token@v3
@@ -323,6 +337,7 @@ jobs:
           permission-contents: write
 
       - name: Prune releases and tags older than 7 days
+        if: steps.verify.outputs.has_verified == 'true' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ steps.vegapunk_prune.outputs.token || secrets.GITHUB_TOKEN }}
         shell: bash
@@ -340,6 +355,7 @@ jobs:
 
           mapfile -t EXPIRED_TAGS < <(
             gh api --paginate "/repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              | jq -s 'add // []' \
               | jq -r --arg cutoff "${CUTOFF_ISO}" --arg cutoff_tag "${CUTOFF_TAG}" --arg latest "${LATEST_TAG}" '
                   .[]
                   | select(.draft == false)

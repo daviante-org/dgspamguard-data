@@ -10,7 +10,7 @@ Every release in `daviante-org/dgspamguard-data` publishes **12 files**: `bundle
   ```csv
   domain,registered_domain,threat_category,confidence,source_count,sources
   ```
-- `dgspamguard-threat-domains.txt.gz`: Sorted lowercase ASCII/Punycode threat domains (`1` per line, no comments or blank lines).
+- `dgspamguard-threat-domains.txt.gz`: UTF-8 line-delimited threat domain list beginning with a single `# DGSPAMGUARD Active Threat Domains (<version> — <timestamp>)` header comment followed by sorted lowercase ASCII/Punycode threat domains (`1` per line).
 
 ---
 
@@ -18,7 +18,7 @@ Every release in `daviante-org/dgspamguard-data` publishes **12 files**: `bundle
 
 Header row:
 ```csv
-url_sha256,domain,canonical_url,threat_category,confidence,sources
+url_sha256,domain,canonical_url,threat_category,confidence,source_count,sources
 ```
 
 - `canonical_url` normalizes scheme (`http`/`https`), lowercases Punycode host (or canonical IPv4/IPv6 literal), strips default ports (`:80`, `:443`) and `#fragment`, and preserves exact path + query string.
@@ -62,7 +62,7 @@ sha256,malware_family,confidence,sources
 
 Header row:
 ```csv
-tld,risk_score,default_category,notes
+tld,risk_score,risk_level,notes
 ```
 
 ---

@@ -24,7 +24,7 @@ Application source code for the self-hosted compiler and lookup API lives in [`d
 ## Versioning, 4-Hour Cadence & 7-Day Rolling Retention
 
 - **Version Tag**: `vYYYYMMDD.HHMM` compact UTC timestamp tags tailored to 4-hour rolling datasets (for example `v20261103.0000`, `v20261103.0400`, `v20261103.1600`, with monotonic intra-minute fallback `v20261103.1600.1` if manually rebuilt within the same UTC minute).
-- **4-Hour Rolling Schedule**: Evaluated every **4 hours (`15 */4 * * *` UTC — 6× daily)** right after `dgspamguard`'s `00:00`, `04:00`, `08:00`, `12:00`, `16:00`, and `20:00` UTC snapshot boundaries via [`.github/workflows/rolling-release.yml`](./.github/workflows/rolling-release.yml) against `https://dgspamguard.daviante.org` and published by `mr-vegapunk[bot]` whenever upstream threat feeds have changed.
+- **4-Hour Rolling Schedule**: Snapshots are compiled every **4 hours (`00:00`, `04:00`, `08:00`, `12:00`, `16:00`, and `20:00` UTC — 6× daily)** on `https://dgspamguard.daviante.org` and published to GitHub Releases by `mr-vegapunk[bot]` via [`.github/workflows/rolling-release.yml`](./.github/workflows/rolling-release.yml) (triggered immediately via `repository_dispatch` and backed by staggered 20-minute polling checks at `13,33,53 * * * *` UTC) whenever upstream threat feeds have changed.
 - **7-Day Rolling Window**: Releases and git tags older than **7 days** are automatically pruned (retaining at most `~42` active snapshots while always keeping the `latest` release intact) so repository storage stays compact and historical stale indicators age out cleanly.
 
 ---
@@ -38,12 +38,12 @@ Full schema details are documented in [`docs/FORMAT_SPEC.md`](./docs/FORMAT_SPEC
 | `bundle.tar.gz` | PAX `tar.gz` | Complete snapshot bundle (`manifest.json`, `SHA256SUMS.txt` + all 9 `.gz` files) for `dgspamguard` cold-start bootstrap. |
 | `dgspamguard-threat-domains.rpz.gz` | DNS RPZ Zone | Protective DNS Response Policy Zone (`CNAME .` NXDOMAIN) for `daviante-doh`, Unbound, Knot, PowerDNS, BIND 9. |
 | `dgspamguard-threat-domains.csv.gz` | RFC 4180 CSV | Enriched threat domains (`domain,registered_domain,threat_category,confidence,source_count,sources`). |
-| `dgspamguard-threat-domains.txt.gz` | UTF-8 Lines | Sorted ASCII/Punycode threat domains (`1` per line) for MTA/proxy blocklists. |
-| `dgspamguard-threat-urls.csv.gz` | RFC 4180 CSV | Canonical malicious URLs (`url_sha256,domain,canonical_url,threat_category,confidence,sources`). |
+| `dgspamguard-threat-domains.txt.gz` | UTF-8 Lines | Sorted ASCII/Punycode threat domains (`1` per line after `#` version header) for MTA/proxy blocklists. |
+| `dgspamguard-threat-urls.csv.gz` | RFC 4180 CSV | Canonical malicious URLs (`url_sha256,domain,canonical_url,threat_category,confidence,source_count,sources`). |
 | `dgspamguard-smtp-ips.csv.gz` | RFC 4180 CSV | Malicious SMTP sending IPs, botnet C2s & hijacked CIDRs (`network,threat_category,confidence,source_count,sources`). |
 | `dgspamguard-email-domains.csv.gz` | RFC 4180 CSV | Email provider taxonomy (`domain,registered_domain,email_kind,confidence,sources` — disposable, free, trusted, redirector). |
 | `dgspamguard-malware-hashes.csv.gz` | RFC 4180 CSV | Malware attachment `SHA-256` indicators (`sha256,malware_family,confidence,sources`). |
-| `dgspamguard-tld-risk.csv.gz` | RFC 4180 CSV | High-abuse & `RFC 2606` TLD risk multipliers (`tld,risk_score,default_category,notes`). |
+| `dgspamguard-tld-risk.csv.gz` | RFC 4180 CSV | High-abuse & `RFC 2606` TLD risk multipliers (`tld,risk_score,risk_level,notes`). |
 | `dgmail-rules.json.gz` | DGMail JSON | Self-hosted DGMail spam-classifier ruleset (`<= 440 KiB` compressed, zero external `HttpLookup` or DNSBL dependencies). |
 | `manifest.json` | RFC 8259 JSON | Structured version metadata, record counts, byte sizes, and `SHA-256` digests. |
 | `SHA256SUMS.txt` | `sha256sum` | Checksum file covering `bundle.tar.gz`, `manifest.json`, and all 9 `.gz` datasets. |
@@ -66,9 +66,10 @@ curl -fsSLO "$BASE/SHA256SUMS.txt"
 
 ### Integrity & Provenance Verification
 
-1. **Verify `SHA-256` digests**:
+1. **Verify `SHA-256` digests** with `sha256sum` or [scripts/verify_snapshot.py](./scripts/verify_snapshot.py) (Python 3 standard library only):
    ```bash
    sha256sum --ignore-missing -c SHA256SUMS.txt
+   python3 scripts/verify_snapshot.py --dir .
    ```
 2. **Verify GitHub OIDC SLSA build provenance**:
    ```bash
